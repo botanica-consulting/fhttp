@@ -9,6 +9,19 @@ The "f" stands for "fly" *(or "flex")*. fhttp is a fork of `net/http` that provi
 Documentation can be contributed, otherwise, look at tests and examples. The main one should be [example_client_test.go](example_client_test.go).
 -->
 
+## Fork
+Patches on upstream v0.7.3, marked `Botanica` in the code:
+* **Cookie as given** (`http2/transport.go`): HTTP/2 no longer splits a `Cookie` value into one field per cookie-pair
+  (RFC 7540 8.1.2.5 allows the split; it isn't required).
+* **Header names as given** (`transport.go`, `http2/transport.go`, `h2_bundle.go`, `SendableHeaderName` in `header.go`):
+  a name that isn't a token, e.g. one ending in a colon, goes out as is; only an empty name, or one holding whitespace or
+  a control byte, is refused.
+* **WINDOW_UPDATE at half the window** (`transportResponseBody.Read` in `http2/transport.go`): the connection is acknowledged
+  once half the window we advertised has come in, a stream once half its own window has been read, each by what is
+  outstanding.
+* **A header listed twice in the order** (`encodeHeaders` in `http2/transport.go`): its values go out one per listed
+  place, in turn; a repeated `user-agent` keeps all its values.
+
 ## Features
 
 ### Ordered Headers
