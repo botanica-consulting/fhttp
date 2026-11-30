@@ -955,13 +955,19 @@ var roundTripTests = []struct {
 	accept       string
 	expectAccept string
 	compressed   bool
+	// expectCE is the Content-Encoding left on the response. It is empty
+	// whenever the Transport decoded the body itself, since decoding
+	// removes the header.
+	expectCE string
 }{
 	// Requests with no accept-encoding header use transparent compression
-	{"", "gzip", false},
+	{"", transportAcceptEncoding, false, ""},
 	// Requests with other accept-encoding should pass through unmodified
-	{"foo", "foo", false},
-	// Requests with accept-encoding == gzip should be passed through
-	{"gzip", "gzip", true},
+	{"foo", "foo", false, "foo"},
+	// Requests with accept-encoding == gzip are decompressed by the
+	// Transport too: unlike net/http, fhttp also auto-decodes when the
+	// caller asked for gzip itself (see requestedGzip in transport.go).
+	{"gzip", "gzip", false, ""},
 }
 
 // Test that the modification made to the Request by the RoundTripper is cleaned up
@@ -975,7 +981,7 @@ func TestRoundTripGzip(t *testing.T) {
 			t.Errorf("in handler, test %v: Accept-Encoding = %q, want %q",
 				req.FormValue("testnum"), accept, expect)
 		}
-		if accept == "gzip" {
+		if strings.Contains(accept, "gzip") {
 			rw.Header().Set("Content-Encoding", "gzip")
 			gz := gzip.NewWriter(rw)
 			gz.Write([]byte(responseBody))
@@ -990,7 +996,7 @@ func TestRoundTripGzip(t *testing.T) {
 
 	for i, test := range roundTripTests {
 		// Test basic request (no accept-encoding)
-		req, _ := NewRequest("GET", fmt.Sprintf("%s/?testnum=%d&expect_accept=%s", ts.URL, i, test.expectAccept), nil)
+		req, _ := NewRequest("GET", fmt.Sprintf("%s/?testnum=%d&expect_accept=%s", ts.URL, i, url.QueryEscape(test.expectAccept)), nil)
 		if test.accept != "" {
 			req.Header.Set("Accept-Encoding", test.accept)
 		}
@@ -1022,7 +1028,7 @@ func TestRoundTripGzip(t *testing.T) {
 		if g, e := req.Header.Get("Accept-Encoding"), test.accept; g != e {
 			t.Errorf("%d. Accept-Encoding = %q; want %q (it was mutated, in violation of RoundTrip contract)", i, g, e)
 		}
-		if g, e := res.Header.Get("Content-Encoding"), test.accept; g != e {
+		if g, e := res.Header.Get("Content-Encoding"), test.expectCE; g != e {
 			t.Errorf("%d. Content-Encoding = %q; want %q", i, g, e)
 		}
 	}
@@ -1041,7 +1047,7 @@ func TestTransportGzip(t *testing.T) {
 			}
 			return
 		}
-		if g, e := req.Header.Get("Accept-Encoding"), "gzip"; g != e {
+		if g, e := req.Header.Get("Accept-Encoding"), transportAcceptEncoding; g != e {
 			t.Errorf("Accept-Encoding = %q, want %q", g, e)
 		}
 		rw.Header().Set("Content-Encoding", "gzip")
@@ -3460,7 +3466,7 @@ func TestRetryRequestsOnError(t *testing.T) {
 			req: func() *Request {
 				return newRequest("GET", "http://fake.golang", nil)
 			},
-			reqString: `GET / HTTP/1.1\r\nHost: fake.golang\r\nUser-Agent: Go-http-client/1.1\r\nAccept-Encoding: gzip\r\n\r\n`,
+			reqString: `GET / HTTP/1.1\r\nHost: fake.golang\r\nUser-Agent: Go-http-client/1.1\r\nAccept-Encoding: gzip, deflate, br, zstd\r\n\r\n`,
 		},
 		{
 			name: "IdempotentGetBodySomeWritten",
@@ -3472,7 +3478,7 @@ func TestRetryRequestsOnError(t *testing.T) {
 			req: func() *Request {
 				return newRequest("GET", "http://fake.golang", strings.NewReader("foo\n"))
 			},
-			reqString: `GET / HTTP/1.1\r\nHost: fake.golang\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 4\r\nAccept-Encoding: gzip\r\n\r\nfoo\n`,
+			reqString: `GET / HTTP/1.1\r\nContent-Length: 4\r\nHost: fake.golang\r\nUser-Agent: Go-http-client/1.1\r\nAccept-Encoding: gzip, deflate, br, zstd\r\n\r\nfoo\n`,
 		},
 		{
 			name: "NothingWrittenNoBody",
@@ -3483,7 +3489,7 @@ func TestRetryRequestsOnError(t *testing.T) {
 			req: func() *Request {
 				return newRequest("DELETE", "http://fake.golang", nil)
 			},
-			reqString: `DELETE / HTTP/1.1\r\nHost: fake.golang\r\nUser-Agent: Go-http-client/1.1\r\nAccept-Encoding: gzip\r\n\r\n`,
+			reqString: `DELETE / HTTP/1.1\r\nHost: fake.golang\r\nUser-Agent: Go-http-client/1.1\r\nAccept-Encoding: gzip, deflate, br, zstd\r\n\r\n`,
 		},
 		{
 			name: "NothingWrittenGetBody",
@@ -3496,7 +3502,7 @@ func TestRetryRequestsOnError(t *testing.T) {
 			req: func() *Request {
 				return newRequest("POST", "http://fake.golang", strings.NewReader("foo\n"))
 			},
-			reqString: `POST / HTTP/1.1\r\nHost: fake.golang\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 4\r\nAccept-Encoding: gzip\r\n\r\nfoo\n`,
+			reqString: `POST / HTTP/1.1\r\nContent-Length: 4\r\nHost: fake.golang\r\nUser-Agent: Go-http-client/1.1\r\nAccept-Encoding: gzip, deflate, br, zstd\r\n\r\nfoo\n`,
 		},
 	}
 
@@ -4097,7 +4103,10 @@ func TestTransportFlushesBodyChunks(t *testing.T) {
 	defer res.Body.Close()
 
 	want := []string{
-		"POST / HTTP/1.1\r\nHost: localhost:8080\r\nUser-Agent: x\r\nTransfer-Encoding: chunked\r\nAccept-Encoding: gzip\r\n\r\n",
+		// fhttp writes the request header map in sorted order and adds its
+		// own Accept-Encoding last, via extraHeaders.
+		"POST / HTTP/1.1\r\nHost: localhost:8080\r\nTransfer-Encoding: chunked\r\nUser-Agent: x\r\n" +
+			"Accept-Encoding: " + transportAcceptEncoding + "\r\n\r\n",
 		"5\r\nnum0\n\r\n",
 		"5\r\nnum1\n\r\n",
 		"5\r\nnum2\n\r\n",
@@ -4459,6 +4468,7 @@ func TestTransportEventTrace_NoHooks(t *testing.T)    { testTransportEventTrace(
 func TestTransportEventTrace_NoHooks_h2(t *testing.T) { testTransportEventTrace(t, h2Mode, true) }
 
 func testTransportEventTrace(t *testing.T, h2 bool, noHooks bool) {
+	skipNeedsStdNettrace(t)
 	defer afterTest(t)
 	const resBody = "some body"
 	gotWroteReqEvent := make(chan struct{}, 500)
@@ -4696,7 +4706,9 @@ func TestTransportEventTraceTLSVerify(t *testing.T) {
 
 	wantOnce("TLSHandshakeStart")
 	wantOnce("TLSHandshakeDone")
-	wantOnce("err = x509: certificate is valid for example.com")
+	// Go 1.20 wraps the verification error, so the x509 message is no
+	// longer at the start of the error string.
+	wantOnce("err = tls: failed to verify certificate: x509: certificate is valid for example.com")
 
 	if t.Failed() {
 		t.Errorf("Output:\n%s", got)
@@ -4722,6 +4734,7 @@ func skipIfDNSHijacked(t *testing.T) {
 }
 
 func TestTransportEventTraceRealDNS(t *testing.T) {
+	skipNeedsStdNettrace(t)
 	skipIfDNSHijacked(t)
 	defer afterTest(t)
 	tr := &Transport{}
@@ -4837,6 +4850,7 @@ func TestTLSHandshakeTrace(t *testing.T) {
 }
 
 func TestTransportMaxIdleConns(t *testing.T) {
+	skipNeedsStdNettrace(t)
 	defer afterTest(t)
 	ts := httptest.NewServer(HandlerFunc(func(w ResponseWriter, r *Request) {
 		// No body for convenience.
@@ -5062,6 +5076,7 @@ func TestTransportReturnsPeekError(t *testing.T) {
 func TestTransportIDNA_h1(t *testing.T) { testTransportIDNA(t, h1Mode) }
 func TestTransportIDNA_h2(t *testing.T) { testTransportIDNA(t, h2Mode) }
 func testTransportIDNA(t *testing.T, h2 bool) {
+	skipNeedsStdNettrace(t)
 	defer afterTest(t)
 
 	const uniDomain = "гофер.го"
@@ -5898,8 +5913,10 @@ func TestTransportClone(t *testing.T) {
 		TLSNextProto: map[string]func(authority string, c *tls.Conn) RoundTripper{
 			"foo": func(authority string, c *tls.Conn) RoundTripper { panic("") },
 		},
-		ReadBufferSize:  1,
-		WriteBufferSize: 1,
+		ReadBufferSize:    1,
+		WriteBufferSize:   1,
+		PseudoHeaderOrder: []string{":method"},
+		ConnectionFlow:    1,
 	}
 	tr2 := tr.Clone()
 	rv := reflect.ValueOf(tr2).Elem()
@@ -5907,6 +5924,10 @@ func TestTransportClone(t *testing.T) {
 	for i := 0; i < rt.NumField(); i++ {
 		sf := rt.Field(i)
 		if !token.IsExported(sf.Name) {
+			continue
+		}
+		// H2transport belongs to the transport that set it up, so a clone sets up its own.
+		if sf.Name == "H2transport" {
 			continue
 		}
 		if rv.Field(i).IsZero() {
@@ -6068,10 +6089,10 @@ func TestTransportClosesBodyOnInvalidRequests(t *testing.T) {
 			wantErr: "nil Request.URL",
 		},
 		{
-			name: "invalid header Key",
+			name: "empty header Key",
 			req: &Request{
 				Method: "GET",
-				Header: Header{"💡": {"emoji"}},
+				Header: Header{"": {"empty"}},
 				URL:    u,
 			},
 			wantErr: "invalid header field name",
@@ -6439,10 +6460,11 @@ func TestErrorWriteLoopRace(t *testing.T) {
 // Test that a new request which uses the connection of an active request
 // cannot cause it to be canceled as well.
 func TestCancelRequestWhenSharingConnection(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping in short mode")
-	}
+	reqc := make(chan chan struct{}, 2)
 	ts := httptest.NewServer(HandlerFunc(func(w ResponseWriter, req *Request) {
+		ch := make(chan struct{}, 1)
+		reqc <- ch
+		<-ch
 		w.Header().Add("Content-Length", "0")
 	}))
 	defer ts.Close()
@@ -6454,34 +6476,69 @@ func TestCancelRequestWhenSharingConnection(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-
-	for i := 0; i < 10; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ctx.Err() == nil {
-				reqctx, reqcancel := context.WithCancel(ctx)
-				go reqcancel()
-				req, _ := NewRequestWithContext(reqctx, "GET", ts.URL, nil)
-				res, err := client.Do(req)
-				if err == nil {
-					res.Body.Close()
-				}
-			}
-		}()
-	}
-
-	for ctx.Err() == nil {
-		req, _ := NewRequest("GET", ts.URL, nil)
-		if res, err := client.Do(req); err != nil {
-			t.Errorf("unexpected: %p %v", req, err)
-			break
+	wg.Add(1)
+	putidlec := make(chan chan struct{}, 1)
+	reqerrc := make(chan error, 1)
+	go func() {
+		defer wg.Done()
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+			PutIdleConn: func(error) {
+				// Signal that the idle conn has been returned to the pool,
+				// and wait for the order to proceed.
+				ch := make(chan struct{})
+				putidlec <- ch
+				close(putidlec) // panic if PutIdleConn runs twice for some reason
+				<-ch
+			},
+		})
+		req, _ := NewRequestWithContext(ctx, "GET", ts.URL, nil)
+		res, err := client.Do(req)
+		if err != nil {
+			reqerrc <- err
 		} else {
 			res.Body.Close()
 		}
+	}()
+
+	// Wait for the first request to receive a response and return the
+	// connection to the idle pool.
+	select {
+	case err := <-reqerrc:
+		t.Fatalf("request 1: got err %v, want nil", err)
+	case r1c := <-reqc:
+		close(r1c)
+	}
+	var idlec chan struct{}
+	select {
+	case err := <-reqerrc:
+		t.Fatalf("request 1: got err %v, want nil", err)
+	case idlec = <-putidlec:
 	}
 
+	wg.Add(1)
+	cancelctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer wg.Done()
+		req, _ := NewRequestWithContext(cancelctx, "GET", ts.URL, nil)
+		res, err := client.Do(req)
+		if err == nil {
+			res.Body.Close()
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("request 2: got err %v, want Canceled", err)
+		}
+
+		// Unblock the first request.
+		close(idlec)
+	}()
+
+	// Wait for the second request to arrive at the server, and then cancel
+	// the request context.
+	r2c := <-reqc
 	cancel()
+
+	<-idlec
+
+	close(r2c)
 	wg.Wait()
 }

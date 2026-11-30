@@ -430,8 +430,8 @@ func TestH12_HandlerWritesTooMuch(t *testing.T) {
 func TestH12_AutoGzip(t *testing.T) {
 	h12Compare{
 		Handler: func(w ResponseWriter, r *Request) {
-			if ae := r.Header.Get("Accept-Encoding"); ae != "gzip" {
-				t.Errorf("%s Accept-Encoding = %q; want gzip", r.Proto, ae)
+			if ae := r.Header.Get("Accept-Encoding"); ae != transportAcceptEncoding {
+				t.Errorf("%s Accept-Encoding = %q; want %q", r.Proto, ae, transportAcceptEncoding)
 			}
 			w.Header().Set("Content-Encoding", "gzip")
 			gz := gzip.NewWriter(w)
@@ -1120,16 +1120,18 @@ func testTransportRejectsInvalidHeaders(t *testing.T, h2 bool) {
 	tests := []struct {
 		key, val string
 		ok       bool
+		sent     bool // Botanica: a Key that isn't a token still goes out, whatever the server makes of it
 	}{
-		{"Foo", "capital-Key", true}, // verify h2 allows capital keys
-		{"Foo", "foo\x00bar", false}, // \x00 byte in value not allowed
-		{"Foo", "two\nlines", false}, // \n byte in value not allowed
-		{"bogus\nKey", "v", false},   // \n byte also not allowed in Key
-		{"A space", "v", false},      // spaces in keys not allowed
-		{"имя", "v", false},          // Key must be ascii
-		{"name", "валю", true},       // value may be non-ascii
-		{"", "v", false},             // Key must be non-empty
-		{"k", "", true},              // value may be empty
+		{"Foo", "capital-Key", true, false}, // verify h2 allows capital keys
+		{"Foo", "foo\x00bar", false, false}, // \x00 byte in value not allowed
+		{"Foo", "two\nlines", false, false}, // \n byte in value not allowed
+		{"bogus\nKey", "v", false, false},   // \n byte also not allowed in Key
+		{"A space", "v", false, false},      // spaces in keys not allowed
+		{"имя", "v", false, true},           // Botanica: a non-ascii Key is sent
+		{"custom-name:", "v", false, true},  // Botanica: as is a Key ending in a colon
+		{"name", "валю", true, false},       // value may be non-ascii
+		{"", "v", false, false},             // Key must be non-empty
+		{"k", "", true, false},              // value may be empty
 	}
 	for _, tt := range tests {
 		dialedc := make(chan bool, 1)
@@ -1152,7 +1154,11 @@ func testTransportRejectsInvalidHeaders(t *testing.T, h2 bool) {
 		default:
 		}
 
-		if !tt.ok && dialed {
+		if tt.sent {
+			if !dialed {
+				t.Errorf("For Key %q, value %q, transport failed locally: %v", tt.key, tt.val, err)
+			}
+		} else if !tt.ok && dialed {
 			t.Errorf("For Key %q, value %q, transport dialed. Expected local failure. Response was: (%v, %v)\nServer replied with: %s", tt.key, tt.val, res, err, body)
 		} else if (err == nil) != tt.ok {
 			t.Errorf("For Key %q, value %q; got err = %v; want ok=%v", tt.key, tt.val, err, tt.ok)
@@ -1162,8 +1168,20 @@ func testTransportRejectsInvalidHeaders(t *testing.T, h2 bool) {
 
 func TestInterruptWithPanic_h1(t *testing.T)     { testInterruptWithPanic(t, h1Mode, "boom") }
 func TestInterruptWithPanic_h2(t *testing.T)     { testInterruptWithPanic(t, h2Mode, "boom") }
-func TestInterruptWithPanic_nil_h1(t *testing.T) { testInterruptWithPanic(t, h1Mode, nil) }
-func TestInterruptWithPanic_nil_h2(t *testing.T) { testInterruptWithPanic(t, h2Mode, nil) }
+func TestInterruptWithPanic_nil_h1(t *testing.T) { testInterruptWithPanicNil(t, h1Mode) }
+func TestInterruptWithPanic_nil_h2(t *testing.T) { testInterruptWithPanicNil(t, h2Mode) }
+
+// Since Go 1.21 panic(nil) reports a *runtime.PanicNilError, which the server
+// logs; GODEBUG=panicnil=1 restores the old behaviour this test asserts.
+// t.Setenv cannot be combined with t.Parallel, and setParallel inside
+// testInterruptWithPanic calls t.Parallel in short mode, so skip there.
+func testInterruptWithPanicNil(t *testing.T, h2 bool) {
+	if testing.Short() {
+		t.Skip("skipping in short mode: needs GODEBUG=panicnil=1, which cannot be combined with t.Parallel")
+	}
+	t.Setenv("GODEBUG", "panicnil=1")
+	testInterruptWithPanic(t, h2, nil)
+}
 func TestInterruptWithPanic_ErrAbortHandler_h1(t *testing.T) {
 	testInterruptWithPanic(t, h1Mode, ErrAbortHandler)
 }
@@ -1490,9 +1508,9 @@ func testWriteHeaderAfterWrite(t *testing.T, h2, hijack bool) {
 		return
 	}
 	gotLog := strings.TrimSpace(errorLog.String())
-	wantLog := "http: superfluous response.WriteHeader call from net/http_test.testWriteHeaderAfterWrite.func1 (clientserver_test.go:"
+	wantLog := "http: superfluous response.WriteHeader call from github.com/bogdanfinn/fhttp_test.testWriteHeaderAfterWrite.func1 (clientserver_test.go:"
 	if hijack {
-		wantLog = "http: response.WriteHeader on hijacked connection from net/http_test.testWriteHeaderAfterWrite.func1 (clientserver_test.go:"
+		wantLog = "http: response.WriteHeader on hijacked connection from github.com/bogdanfinn/fhttp_test.testWriteHeaderAfterWrite.func1 (clientserver_test.go:"
 	}
 	if !strings.HasPrefix(gotLog, wantLog) {
 		t.Errorf("stderr output = %q; want %q", gotLog, wantLog)

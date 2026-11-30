@@ -10,37 +10,17 @@ Documentation can be contributed, otherwise, look at tests and examples. The mai
 -->
 
 ## Fork
-This fork contains a few patches:
-* A patch to remove the concatenation of multiple cookie headers into one on forward of http2 requests. This is "not a bug, it's a feature" in http2, but we do not want this behavior in our
-generic impersonate proxy which uses this fork as a submodule.
-The patch involved deleting the following lines in `fhttp/http2/transport.go`:
-    ```go
-    else if strings.EqualFold(kv.Key, "cookie") {
-        // Per 8.1.2.5 To allow for better compression efficiency, the
-        // Cookie header field MAY be split into separate header fields,
-        // each with one or more cookie-pairs.
-        for _, v := range kv.Values {
-            for {
-                p := strings.IndexByte(v, ';')
-                if p < 0 {
-                    break
-                }
-                f("cookie", v[:p])
-                p++
-                // strip space after semicolon if any.
-                for p+1 <= len(v) && v[p] == ' ' {
-                    p++
-                }
-                v = v[p:]
-            }
-            if len(v) > 0 {
-                f("cookie", v)
-            }
-        }
-
-        continue
-    ```
-* A patch to allow non-standard HTTP header names. This was handled in `h2_bundle.go` and `http2/transport.go` (manually, although this was original generated), following calls to `httpguts.ValidHeaderFieldName`.
+Patches on upstream v0.7.3, marked `Botanica` in the code:
+* **Cookie as given** (`http2/transport.go`): HTTP/2 no longer splits a `Cookie` value into one field per cookie-pair
+  (RFC 7540 8.1.2.5 allows the split; it isn't required).
+* **Header names as given** (`transport.go`, `http2/transport.go`, `h2_bundle.go`, `SendableHeaderName` in `header.go`):
+  a name that isn't a token, e.g. one ending in a colon, goes out as is; only an empty name, or one holding whitespace or
+  a control byte, is refused.
+* **WINDOW_UPDATE at half the window** (`transportResponseBody.Read` in `http2/transport.go`): the connection is acknowledged
+  once half the window we advertised has come in, a stream once half its own window has been read, each by what is
+  outstanding.
+* **A header listed twice in the order** (`encodeHeaders` in `http2/transport.go`): its values go out one per listed
+  place, in turn; a repeated `user-agent` keeps all its values.
 
 ## Features
 
