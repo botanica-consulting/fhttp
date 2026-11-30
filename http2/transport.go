@@ -2486,16 +2486,10 @@ func (b transportResponseBody) Read(p []byte) (n int, err error) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 
-	var connAdd, streamAdd int32
+	var streamAdd int32
 
-	// Botanica: acknowledge by what is outstanding: the connection once half the window we
-	// advertised has come in unacknowledged, a stream once half its own window has been read
-	advertised := int32(cc.connFlow) + initialWindowSize
-	if v := cc.inflow.available(); advertised-v >= advertised/2 {
-		connAdd = advertised - v
-		cc.inflow.add(connAdd)
-	}
-
+	// Botanica: acknowledge a stream by what is outstanding, once half its own window has been read (the
+	// connection as its data comes in, in processData)
 	if err == nil {
 		// Consider any buffered body data (read from the conn but not
 		// consumed by the client) when computing flow control for this
@@ -2520,15 +2514,10 @@ func (b transportResponseBody) Read(p []byte) (n int, err error) {
 		}
 	}
 
-	if connAdd != 0 || streamAdd != 0 {
+	if streamAdd != 0 {
 		cc.wmu.Lock()
 		defer cc.wmu.Unlock()
-		if connAdd != 0 {
-			cc.fr.WriteWindowUpdate(0, mustUint31(connAdd))
-		}
-		if streamAdd != 0 {
-			cc.fr.WriteWindowUpdate(cs.ID, mustUint31(streamAdd))
-		}
+		cc.fr.WriteWindowUpdate(cs.ID, mustUint31(streamAdd))
 		cc.bw.Flush()
 	}
 
@@ -2657,6 +2646,16 @@ func (rl *clientConnReadLoop) processData(f *DataFrame) error {
 				cs.inflow.add(int32(refund))
 				cc.fr.WriteWindowUpdate(cs.ID, uint32(refund))
 			}
+			cc.bw.Flush()
+			cc.wmu.Unlock()
+		}
+		// Botanica: acknowledge the connection as its data comes in, by what is outstanding, once half the
+		// window we advertised is unacknowledged
+		advertised := int32(cc.connFlow) + initialWindowSize
+		if v := cc.inflow.available(); advertised-v >= advertised/2 {
+			cc.inflow.add(advertised - v)
+			cc.wmu.Lock()
+			cc.fr.WriteWindowUpdate(0, mustUint31(advertised-v))
 			cc.bw.Flush()
 			cc.wmu.Unlock()
 		}

@@ -16,9 +16,9 @@ Patches on upstream v0.7.3, marked `Botanica` in the code:
 * **Header names as given** (`transport.go`, `http2/transport.go`, `h2_bundle.go`, `SendableHeaderName` in `header.go`):
   a name that isn't a token, e.g. one ending in a colon, goes out as is; only an empty name, or one holding whitespace or
   a control byte, is refused.
-* **WINDOW_UPDATE at half the window** (`transportResponseBody.Read` in `http2/transport.go`): the connection is acknowledged
-  once half the window we advertised has come in, a stream once half its own window has been read, each by what is
-  outstanding.
+* **WINDOW_UPDATE at half the window** (`processData` and `transportResponseBody.Read` in `http2/transport.go`): the
+  connection is acknowledged as its data comes in, once half the window we advertised is unacknowledged, and a stream
+  once half its own window has been read, each by what is outstanding.
 * **A header listed twice in the order** (`encodeHeaders` in `http2/transport.go`): its values go out one per listed
   place, in turn; a repeated `user-agent` keeps all its values.
 
